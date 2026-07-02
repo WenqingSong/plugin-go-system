@@ -1,0 +1,8 @@
+{
+  "name": "text_length",
+  "version": "1.0.0",
+  "description": "Calculates the length of the input text",
+  "enabled": true,
+  "command": "./bin/text_length",
+  "timeout_ms": 5000
+}

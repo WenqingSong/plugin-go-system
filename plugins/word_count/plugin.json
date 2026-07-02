@@ -1,0 +1,8 @@
+{
+  "name": "word_count",
+  "version": "1.0.0",
+  "description": "Counts the number of words in the input text",
+  "enabled": true,
+  "command": "./bin/word_count",
+  "timeout_ms": 5000
+}

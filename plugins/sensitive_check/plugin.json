@@ -1,0 +1,8 @@
+{
+  "name": "sensitive_check",
+  "version": "1.0.0",
+  "description": "Checks if the input text contains sensitive words",
+  "enabled": true,
+  "command": "./bin/sensitive_check",
+  "timeout_ms": 5000
+}
