@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -13,12 +14,13 @@ import (
 // 执行流程：
 //  1. 如果插件被禁用，返回 ExecutionStatusDisabled
 //  2. 如果命令为空，返回 ExecutionStatusFailed
-//  3. 启动插件进程，通过 stdin 传入 PluginInput JSON
-//  4. 读取 stdout 并解析为 PluginOutput
-//  5. 根据 PluginOutput.Success 和进程退出码判定最终状态
-//  6. 记录执行耗时
-//
-// 当前阶段不做超时控制，config.TimeoutMS 暂不使用。
+//  3. 如果 TimeoutMS <= 0，返回 ExecutionStatusFailed
+//  4. 使用 context.WithTimeout 设置超时
+//  5. 启动插件进程，通过 stdin 传入 PluginInput JSON
+//  6. 读取 stdout 并解析为 PluginOutput
+//  7. 根据 PluginOutput.Success 和进程退出码判定最终状态
+//  8. 超时时捕获 context.DeadlineExceeded，返回 ExecutionStatusTimeout
+//  9. 记录执行耗时
 func ExecutePlugin(config PluginConfig, input PluginInput) PluginResult {
 	startTime := time.Now()
 
@@ -44,6 +46,17 @@ func ExecutePlugin(config PluginConfig, input PluginInput) PluginResult {
 		}
 	}
 
+	// TimeoutMS 无效
+	if config.TimeoutMS <= 0 {
+		return PluginResult{
+			PluginName: config.Name,
+			Version:    config.Version,
+			Status:     ExecutionStatusFailed,
+			Error:      fmt.Sprintf("timeout_ms must be greater than 0, current: %d", config.TimeoutMS),
+			DurationMS: time.Since(startTime).Milliseconds(),
+		}
+	}
+
 	// 编码输入
 	inputJSON, err := json.Marshal(input)
 	if err != nil {
@@ -56,8 +69,13 @@ func ExecutePlugin(config PluginConfig, input PluginInput) PluginResult {
 		}
 	}
 
-	// 创建子进程
-	cmd := exec.Command(config.Command)
+	// 创建带超时的 context
+	timeout := time.Duration(config.TimeoutMS) * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	// 使用 exec.CommandContext 创建子进程
+	cmd := exec.CommandContext(ctx, config.Command)
 	cmd.Stdin = bytes.NewReader(inputJSON)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
@@ -65,10 +83,29 @@ func ExecutePlugin(config PluginConfig, input PluginInput) PluginResult {
 	cmd.Stderr = &stderrBuf
 
 	// 启动并等待
-	if err := cmd.Run(); err != nil {
-		errMsg := fmt.Sprintf("plugin process error: %v", err)
+	runErr := cmd.Run()
+	durationMS := time.Since(startTime).Milliseconds()
+
+	// 检查是否超时
+	if ctx.Err() == context.DeadlineExceeded {
+		errMsg := "plugin execution timeout"
 		if stderrBuf.Len() > 0 {
-			// 去掉末尾可能的换行
+			stderrStr := bytes.TrimRight(stderrBuf.Bytes(), "\n\r")
+			errMsg += fmt.Sprintf(", stderr: %s", stderrStr)
+		}
+		return PluginResult{
+			PluginName: config.Name,
+			Version:    config.Version,
+			Status:     ExecutionStatusTimeout,
+			Error:      errMsg,
+			DurationMS: durationMS,
+		}
+	}
+
+	// 进程执行错误（非超时）
+	if runErr != nil {
+		errMsg := fmt.Sprintf("plugin process error: %v", runErr)
+		if stderrBuf.Len() > 0 {
 			stderrStr := bytes.TrimRight(stderrBuf.Bytes(), "\n\r")
 			errMsg += fmt.Sprintf(", stderr: %s", stderrStr)
 		}
@@ -77,7 +114,7 @@ func ExecutePlugin(config PluginConfig, input PluginInput) PluginResult {
 			Version:    config.Version,
 			Status:     ExecutionStatusFailed,
 			Error:      errMsg,
-			DurationMS: time.Since(startTime).Milliseconds(),
+			DurationMS: durationMS,
 		}
 	}
 
@@ -89,7 +126,7 @@ func ExecutePlugin(config PluginConfig, input PluginInput) PluginResult {
 			Version:    config.Version,
 			Status:     ExecutionStatusFailed,
 			Error:      fmt.Sprintf("parse plugin output failed: %v, stdout: %s", err, bytes.TrimSpace(stdoutBuf.Bytes())),
-			DurationMS: time.Since(startTime).Milliseconds(),
+			DurationMS: durationMS,
 		}
 	}
 
@@ -101,7 +138,7 @@ func ExecutePlugin(config PluginConfig, input PluginInput) PluginResult {
 			Status:     ExecutionStatusFailed,
 			Error:      output.Error,
 			Data:       output.Data,
-			DurationMS: time.Since(startTime).Milliseconds(),
+			DurationMS: durationMS,
 		}
 	}
 
@@ -111,6 +148,6 @@ func ExecutePlugin(config PluginConfig, input PluginInput) PluginResult {
 		Version:    config.Version,
 		Status:     ExecutionStatusSuccess,
 		Data:       output.Data,
-		DurationMS: time.Since(startTime).Milliseconds(),
+		DurationMS: durationMS,
 	}
 }

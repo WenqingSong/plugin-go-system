@@ -62,10 +62,11 @@ func main() {
 	binPath := buildTestPlugin(t, tmpDir, "success_plugin", sourceCode)
 
 	config := PluginConfig{
-		Name:    "success_plugin",
-		Version: "1.0.0",
-		Enabled: true,
-		Command: binPath,
+		Name:      "success_plugin",
+		Version:   "1.0.0",
+		Enabled:   true,
+		Command:   binPath,
+		TimeoutMS: 5000,
 	}
 	input := PluginInput{
 		TaskID: "task-001",
@@ -146,10 +147,11 @@ func main() {
 	binPath := buildTestPlugin(t, tmpDir, "bad_output_plugin", sourceCode)
 
 	config := PluginConfig{
-		Name:    "bad_output_plugin",
-		Version: "1.0.0",
-		Enabled: true,
-		Command: binPath,
+		Name:      "bad_output_plugin",
+		Version:   "1.0.0",
+		Enabled:   true,
+		Command:   binPath,
+		TimeoutMS: 5000,
 	}
 	input := PluginInput{TaskID: "task-001"}
 
@@ -200,10 +202,11 @@ func main() {
 	binPath := buildTestPlugin(t, tmpDir, "business_fail_plugin", sourceCode)
 
 	config := PluginConfig{
-		Name:    "business_fail_plugin",
-		Version: "1.0.0",
-		Enabled: true,
-		Command: binPath,
+		Name:      "business_fail_plugin",
+		Version:   "1.0.0",
+		Enabled:   true,
+		Command:   binPath,
+		TimeoutMS: 5000,
 	}
 	input := PluginInput{TaskID: "task-001"}
 
@@ -236,10 +239,11 @@ func main() {
 	binPath := buildTestPlugin(t, tmpDir, "exit_error_plugin", sourceCode)
 
 	config := PluginConfig{
-		Name:    "exit_error_plugin",
-		Version: "1.0.0",
-		Enabled: true,
-		Command: binPath,
+		Name:      "exit_error_plugin",
+		Version:   "1.0.0",
+		Enabled:   true,
+		Command:   binPath,
+		TimeoutMS: 5000,
 	}
 	input := PluginInput{TaskID: "task-001"}
 
@@ -253,5 +257,102 @@ func main() {
 	}
 	if !strings.Contains(result.Error, "fatal runtime error") {
 		t.Errorf("Error 应包含 stderr 内容，实际: %s", result.Error)
+	}
+}
+
+func TestExecutePluginTimeout(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 临时插件：sleep 500ms 后输出 success=true
+	sourceCode := `
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"time"
+)
+
+func main() {
+	time.Sleep(500 * time.Millisecond)
+	output := struct {
+		Success bool                   ` + "`" + `json:"success"` + "`" + `
+		Data    map[string]interface{} ` + "`" + `json:"data,omitempty"` + "`" + `
+		Error   string                 ` + "`" + `json:"error,omitempty"` + "`" + `
+	}{
+		Success: true,
+	}
+	json.NewEncoder(os.Stdout).Encode(output)
+}
+`
+	binPath := buildTestPlugin(t, tmpDir, "timeout_plugin", sourceCode)
+
+	config := PluginConfig{
+		Name:      "timeout_plugin",
+		Version:   "1.0.0",
+		Enabled:   true,
+		Command:   binPath,
+		TimeoutMS: 100,
+	}
+	input := PluginInput{TaskID: "task-001"}
+
+	result := ExecutePlugin(config, input)
+
+	if result.Status != ExecutionStatusTimeout {
+		t.Errorf("期望 status=timeout，实际: %s", result.Status)
+	}
+	if result.Error == "" {
+		t.Fatal("超时应返回 Error")
+	}
+	if !strings.Contains(result.Error, "plugin execution timeout") {
+		t.Errorf("Error 应包含 'plugin execution timeout'，实际: %s", result.Error)
+	}
+	if result.DurationMS < 0 {
+		t.Errorf("期望 DurationMS >= 0，实际: %d", result.DurationMS)
+	}
+}
+
+func TestExecutePluginInvalidTimeout(t *testing.T) {
+	// TimeoutMS 为 0
+	config := PluginConfig{
+		Name:      "invalid_timeout_plugin",
+		Version:   "1.0.0",
+		Enabled:   true,
+		Command:   "./bin/test_plugin",
+		TimeoutMS: 0,
+	}
+	input := PluginInput{TaskID: "task-001"}
+
+	result := ExecutePlugin(config, input)
+
+	if result.Status != ExecutionStatusFailed {
+		t.Errorf("TimeoutMS=0 期望 status=failed，实际: %s", result.Status)
+	}
+	if result.Error == "" {
+		t.Fatal("TimeoutMS=0 应返回 Error")
+	}
+	if !strings.Contains(result.Error, "timeout_ms") {
+		t.Errorf("Error 应包含 'timeout_ms'，实际: %s", result.Error)
+	}
+
+	// TimeoutMS 为负数
+	config2 := PluginConfig{
+		Name:      "invalid_timeout_plugin2",
+		Version:   "1.0.0",
+		Enabled:   true,
+		Command:   "./bin/test_plugin",
+		TimeoutMS: -1,
+	}
+
+	result2 := ExecutePlugin(config2, input)
+
+	if result2.Status != ExecutionStatusFailed {
+		t.Errorf("TimeoutMS=-1 期望 status=failed，实际: %s", result2.Status)
+	}
+	if result2.Error == "" {
+		t.Fatal("TimeoutMS=-1 应返回 Error")
+	}
+	if !strings.Contains(result2.Error, "timeout_ms") {
+		t.Errorf("Error 应包含 'timeout_ms'，实际: %s", result2.Error)
 	}
 }
